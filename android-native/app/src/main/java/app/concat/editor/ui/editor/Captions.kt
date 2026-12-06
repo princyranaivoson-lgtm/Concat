@@ -66,6 +66,7 @@ import app.concat.editor.R
 import app.concat.editor.api.CaptionSegment
 import app.concat.editor.api.CaptionStyleCard
 import app.concat.editor.api.Clip
+import app.concat.editor.api.ClipKind
 import app.concat.editor.api.JobTracker
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
@@ -226,9 +227,21 @@ class CaptionsViewModel(application: Application, private val path: String) : An
         val clip = now.clipId ?: return
         val segments = now.segments.filter { it.text.isNotBlank() }
         if (segments.isEmpty()) return
-        editor.edit(t(R.string.captions_captions)) { api.captionsPlace(path, clip, segments, "bottom", "medium", now.style, captionLayout(now.layout)) }
-        _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
-        done()
+        val existingIds = editor.ui.value.view?.clips?.mapTo(mutableSetOf()) { it.id }.orEmpty()
+        editor.edit(
+            label = t(R.string.captions_captions),
+            body = { api.captionsPlace(path, clip, segments, "bottom", "medium", now.style, captionLayout(now.layout)) },
+            onApplied = { placed ->
+                // A generated title may be on a newly-created top lane and
+                // outside the playhead's current horizontal or vertical view.
+                placed.clips.firstOrNull { it.id !in existingIds && it.kind == ClipKind.Text }?.let { generated ->
+                    editor.scrubTo(generated.start)
+                    editor.select(generated.id)
+                }
+                _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
+                done()
+            },
+        )
     }
 }
 

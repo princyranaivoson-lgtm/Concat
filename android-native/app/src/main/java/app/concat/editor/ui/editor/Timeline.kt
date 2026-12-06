@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,7 +45,9 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -179,6 +182,8 @@ fun Timeline(
     var fling by remember { mutableStateOf<Job?>(null) }
     /** Vertical scroll when the lanes overflow; null follows the main track. */
     var scrollY by remember { mutableStateOf<Float?>(null) }
+    var canvasHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val measurer = rememberTextMeasurer()
@@ -208,6 +213,12 @@ fun Timeline(
             selection.animateTo(1f, Motion.tweenShort())
         }
     }
+    LaunchedEffect(selected, view.tracks, canvasHeight) {
+        val clip = view.clip(selected) ?: return@LaunchedEffect
+        if (canvasHeight > 0) {
+            scrollY = scrollOffsetForTrack(view, clip.trackId, canvasHeight.toFloat(), density)
+        }
+    }
     val knob = remember { Animatable(0f) }
 
     val glyphs = TimelineGlyphs(
@@ -225,7 +236,7 @@ fun Timeline(
     )
 
     Canvas(
-        modifier
+        modifier.onSizeChanged { canvasHeight = it.height }
             .fillMaxSize()
             .pointerInput(Unit) {
                 fun scaleNow() = if (pxPerSecond <= 0f) 64.dp.toPx() else pxPerSecond
@@ -576,6 +587,35 @@ private fun rowsFrom(view: ProjectView, heights: List<Pair<Int, Float>>, startY:
     }
 }
 
+/** Put a selected lane near the middle when the timeline's lanes overflow. */
+private fun scrollOffsetForTrack(
+    view: ProjectView,
+    trackId: String,
+    height: Float,
+    density: androidx.compose.ui.unit.Density,
+): Float? = with(density) {
+    val mainIndex = mainTrackIndex(view)
+    val gap = LANE_GAP.toPx()
+    val heights = view.tracks.indices.reversed().map { index ->
+        val track = view.tracks[index]
+        val used = view.clips.any { it.trackId == track.id }
+        val sound = view.clips.any { it.trackId == track.id && it.kind == ClipKind.Audio }
+        index to when {
+            index == mainIndex -> Dimens.mainTrack.toPx()
+            sound -> SOUND_LANE.toPx()
+            used -> Dimens.overlayLane.toPx()
+            else -> Dimens.emptyLane.toPx()
+        }
+    }
+    val available = height - RULER.toPx() - 16.dp.toPx()
+    val total = heights.sumOf { it.second.toDouble() }.toFloat() + gap * max(0, heights.size - 1)
+    if (total <= available) return null
+    val rows = rowsFrom(view, heights, RULER.toPx() + 10.dp.toPx(), gap, mainIndex)
+    val target = rows.firstOrNull { it.trackId == trackId } ?: return null
+    val overflow = max(0f, total - available)
+    (target.centre - height * 0.55f).coerceIn(0f, overflow)
+}
+
 /** How far to scroll overflowing lanes so the main track sits about halfway down. */
 private fun autoScroll(layout: LaneLayout, height: Float, density: androidx.compose.ui.unit.Density): Float = with(density) {
     val main = layout.main ?: return 0f
@@ -746,6 +786,10 @@ private fun DrawScope.drawClip(
     val glyphSize = 14.dp.toPx()
     var labelLeft = box.left + 6.dp.toPx()
     val clipLeftOnScreen = max(box.left, 0f)
+    if (!row.main && clip.kind == ClipKind.Text && width > 6.dp.toPx() && width <= 22.dp.toPx()) {
+        val size = min(glyphSize, width - 4.dp.toPx())
+        glyph(glyphs.text, Offset(box.left + (width - size) / 2, row.centre - size / 2), size, Color.White.copy(alpha = alpha))
+    }
     if (!row.main && width > 22.dp.toPx()) {
         // A sound's name sits small above its waveform; the rest are centred.
         val sound = clip.kind == ClipKind.Audio

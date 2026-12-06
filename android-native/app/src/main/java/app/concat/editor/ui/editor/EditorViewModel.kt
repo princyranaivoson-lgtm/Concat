@@ -210,7 +210,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     // -- edits --
 
-    private fun change(label: String, body: suspend () -> ProjectView?) {
+    private fun change(
+        label: String,
+        body: suspend () -> ProjectView?,
+        onApplied: ((ProjectView) -> Unit)? = null,
+    ) {
         viewModelScope.launch {
             edits.withLock {
                 _ui.update { it.copy(busy = true) }
@@ -225,6 +229,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                                 position = ui.position.coerceAtMost(view.duration),
                             )
                         }
+                        onApplied?.invoke(view)
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -245,7 +250,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * aloud): run in turn with every other edit, its reply shown and the
      * preview refreshed, as [change] does.
      */
-    fun edit(label: String, body: suspend () -> ProjectView?) = change(label, body)
+    fun edit(
+        label: String,
+        body: suspend () -> ProjectView?,
+        onApplied: ((ProjectView) -> Unit)? = null,
+    ) = change(label, body, onApplied)
 
     /**
      * A clip dragged to [start] on [target]: `moveClips`, or onto a new lane

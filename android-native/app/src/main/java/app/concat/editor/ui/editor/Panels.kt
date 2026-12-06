@@ -293,6 +293,23 @@ fun PackagePanel(
                 ) { editor.applyPackage(pkg.kind, pkg.id, pkg.name) }
             }
         }
+        if (clip != null && links.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.lg),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                links.forEach { (field, index, link) ->
+                    val name = catalogue.find(link.id)?.name ?: link.id.substringAfterLast('.')
+                    GhostButton(
+                        text = "${stringResource(R.string.common_remove)} $name",
+                        onClick = { editor.removeLink(clip.id, field, index) },
+                        enabled = !editorUi.busy,
+                        icon = ConcatIcons.Trash,
+                        height = 32.dp,
+                    )
+                }
+            }
+        }
         // The newest link's strength, live as the finger moves.
         val newest = links.maxByOrNull { if (it.first == "videoEffects") 1000 + it.second else it.second }
         val pkg = newest?.let { catalogue.find(it.third.id) }
