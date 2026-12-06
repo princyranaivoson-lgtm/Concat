@@ -212,8 +212,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     private fun change(
         label: String,
-        body: suspend () -> ProjectView?,
         onApplied: ((ProjectView) -> Unit)? = null,
+        body: suspend () -> ProjectView?,
     ) {
         viewModelScope.launch {
             edits.withLock {
@@ -252,9 +252,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      */
     fun edit(
         label: String,
-        body: suspend () -> ProjectView?,
         onApplied: ((ProjectView) -> Unit)? = null,
-    ) = change(label, body, onApplied)
+        body: suspend () -> ProjectView?,
+    ) = change(label, onApplied, body)
 
     /**
      * A clip dragged to [start] on [target]: `moveClips`, or onto a new lane
