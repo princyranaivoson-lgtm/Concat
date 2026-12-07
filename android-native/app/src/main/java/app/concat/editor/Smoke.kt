@@ -80,7 +80,7 @@ object Smoke {
                             val duration = video.getLong(MediaFormat.KEY_DURATION)
                             check(width == 720 && height == 1280) { "export is ${width}x$height, expected 720x1280" }
                             check(duration > 0L) { "export video track has no duration" }
-                            Log.i(TAG, "smoke: verified MP4 video track ${width}x$height, ${duration}us, ${end.file.length()} bytes: ${end.file}")
+                            Log.i(TAG, "smoke: export finished; verified MP4 video track ${width}x$height, ${duration}us, ${end.file.length()} bytes: ${end.file}")
                         } finally {
                             extractor.release()
                         }
