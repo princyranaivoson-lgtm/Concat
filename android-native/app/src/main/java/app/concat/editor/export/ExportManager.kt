@@ -8,6 +8,8 @@ import app.concat.editor.R
 import android.content.Context
 import androidx.annotation.StringRes
 import android.content.Intent
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -55,7 +57,7 @@ val EXPORT_RATES = listOf(24, 25, 30, 50, 60)
 
 sealed interface ExportState {
     data object Idle : ExportState
-    data class Running(val job: String, val title: String, val stage: String, val fraction: Float) : ExportState
+    data class Running(val job: String, val title: String, val stage: String, val fraction: Float, val width: Int, val height: Int) : ExportState
     data class Done(val title: String, val file: File, val published: Uri?, val note: String?) : ExportState
     data class Failed(val title: String, val message: String, val cancelled: Boolean) : ExportState
 }
@@ -92,7 +94,17 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                 fraction = if (event.total > 0) (event.frame.toFloat() / event.total).coerceIn(0f, 1f) else running.fraction,
             )
             is ApiEvent.Analysing -> _state.value = running.copy(stage = event.what, fraction = event.fraction.toFloat())
-            is ApiEvent.Done -> finish(running.title, File(event.output))
+            is ApiEvent.Done -> {
+                if (event.width != running.width || event.height != running.height) {
+                    _state.value = ExportState.Failed(
+                        running.title,
+                        context.getString(R.string.phoneExport_unexpectedSize, event.width, event.height, running.width, running.height),
+                        cancelled = false,
+                    )
+                } else {
+                    finish(running.title, File(event.output), running.width, running.height)
+                }
+            }
             is ApiEvent.Failed -> _state.value =
                 ExportState.Failed(running.title, event.message, cancelled = event.code == "cancelled")
         }
@@ -123,7 +135,7 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         return try {
             val job = api.exportRun(path, output.absolutePath, w, h, choice.quality.crf, choice.quality.preset, choice.fps)
             val caught = synchronized(this) {
-                _state.value = ExportState.Running(job, title, "starting", 0f)
+                _state.value = ExportState.Running(job, title, "starting", 0f, w, h)
                 early.remove(job)
             }
             caught?.let(::handle)
@@ -150,8 +162,13 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
         if (_state.value !is ExportState.Running) _state.value = ExportState.Idle
     }
 
-    private fun finish(title: String, file: File) {
+    private fun finish(title: String, file: File, width: Int, height: Int) {
         scope.launch {
+            val invalid = withContext(Dispatchers.IO) { invalidOutput(file, width, height) }
+            if (invalid != null) {
+                _state.value = ExportState.Failed(title, invalid, cancelled = false)
+                return@launch
+            }
             val (uri, note) = withContext(Dispatchers.IO) {
                 try {
                     publish(file, title) to null
@@ -161,6 +178,33 @@ class ExportManager(private val context: Context, private val api: ConcatApi, pr
                 }
             }
             _state.value = ExportState.Done(title, file, uri, note)
+        }
+    }
+
+    /** A terminal API event is not enough: make sure the MP4 has a readable video track. */
+    private fun invalidOutput(file: File, expectedWidth: Int, expectedHeight: Int): String? {
+        if (!file.isFile || file.length() <= 0L) return context.getString(R.string.phoneExport_invalidOutput)
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val video = (0 until extractor.trackCount).asSequence()
+                .map(extractor::getTrackFormat)
+                .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                ?: return context.getString(R.string.phoneExport_invalidOutput)
+            val width = video.getInteger(MediaFormat.KEY_WIDTH)
+            val height = video.getInteger(MediaFormat.KEY_HEIGHT)
+            if (width != expectedWidth || height != expectedHeight) {
+                context.getString(R.string.phoneExport_unexpectedSize, width, height, expectedWidth, expectedHeight)
+            } else if (video.getLong(MediaFormat.KEY_DURATION) <= 0L) {
+                context.getString(R.string.phoneExport_invalidOutput)
+            } else {
+                null
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "the export is not a readable video: ${file.name}", error)
+            context.getString(R.string.phoneExport_invalidOutput)
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 

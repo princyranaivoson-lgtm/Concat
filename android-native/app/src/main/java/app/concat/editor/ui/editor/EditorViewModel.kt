@@ -329,7 +329,15 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
         val clip = selectedClip() ?: return say(t(R.string.phoneEditor_selectClipFirst))
         val field = if (kind == "audio") "filters" else "videoEffects"
-        val chain = (if (kind == "audio") clip.filters else clip.videoEffects).map { it.raw }
+        val links = if (kind == "audio") clip.filters else clip.videoEffects
+        val matching = links.mapIndexedNotNull { index, link -> index.takeIf { link.id == packageId } }
+        if (matching.isNotEmpty()) {
+            // A second tap turns this package off; remove every duplicate as
+            // one undoable edit rather than appending another copy.
+            removeLinks(clip.id, matching.map { field to it })
+            return
+        }
+        val chain = links.map { it.raw }
         change(name) { apply(Commands.setChain(clip.id, field, chain + AppliedEffect.fresh(packageId))) }
     }
 
@@ -723,7 +731,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     /** A picked SubRip file's subtitles as captions where it times them, one undo step (#918). */
     /** A SubRip file as captions, low on the frame at the middle size. */
     fun importSubtitles(uri: Uri) {
-        change(t(R.string.captions_captions)) {
+        val existingIds = mutableSetOf<String>()
+        change(
+            t(R.string.captions_captions),
+            onApplied = { placed ->
+                placed.clips.filter { it.id !in existingIds && it.kind == ClipKind.Text }
+                    .minByOrNull { it.start }?.let { generated ->
+                        scrubTo(generated.start)
+                        select(generated.id)
+                    }
+            },
+        ) {
+            existingIds.clear()
+            existingIds.addAll(_ui.value.view?.clips?.map { it.id }.orEmpty())
             val file = withContext(Dispatchers.IO) { copyIn(uri) }
             try {
                 api.captionsImport(path, file.absolutePath, "bottom", "medium")
@@ -749,17 +769,22 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     // -- export --
 
     fun export(choice: ExportChoice) {
-        val view = _ui.value.view ?: return
-        pause()
         viewModelScope.launch {
-            // The document on disk first: what renders is what was saved.
-            try {
-                api.save(path)
-            } catch (error: Exception) {
-                Log.w(TAG, "save before export failed", error)
+            // Wait for pending edits, stop playback, then export exactly the
+            // view that was saved. A save failure must not look like success.
+            edits.withLock {
+                val view = _ui.value.view ?: return@withLock
+                try {
+                    withContext(Dispatchers.IO) { preview?.pause() }
+                    api.save(path)
+                } catch (error: Exception) {
+                    Log.w(TAG, "save before export failed", error)
+                    say(error.message ?: t(R.string.phoneEditor_exportNotStarted))
+                    return@withLock
+                }
+                exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, choice)
+                    .onFailure { say(it.message ?: t(R.string.phoneEditor_exportNotStarted)) }
             }
-            exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, choice)
-                .onFailure { say(it.message ?: t(R.string.phoneEditor_exportNotStarted)) }
         }
     }
 

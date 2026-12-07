@@ -112,7 +112,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                         val bytes = choice.estimate(view.width, view.height, view.fps, view.duration)
                         Text(stringResource(R.string.phoneExport_estimate, sizeLabel(bytes)), color = Palette.muted, fontSize = 12.sp)
                     }
-                    Button(onClick = ::start, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_export)) }
+                    Button(onClick = ::start, enabled = !editor.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_export)) }
                 }
                 is ExportState.Running -> {
                     Text(stringResource(R.string.phoneSheets_exporting, now.title), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)

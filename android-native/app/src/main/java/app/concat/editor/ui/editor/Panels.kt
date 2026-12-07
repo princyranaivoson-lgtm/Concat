@@ -289,7 +289,7 @@ fun PackagePanel(
                     name = pkg.name,
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
-                    enabled = clip != null || shelf == Shelf.Transitions,
+                    enabled = !editorUi.busy && (clip != null || shelf == Shelf.Transitions),
                 ) { editor.applyPackage(pkg.kind, pkg.id, pkg.name) }
             }
         }
