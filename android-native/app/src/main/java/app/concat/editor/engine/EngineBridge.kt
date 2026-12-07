@@ -10,6 +10,16 @@ import android.view.Surface
 import app.concat.editor.BuildConfig
 import kotlinx.coroutines.flow.SharedFlow
 
+data class MotionPreviewPose(
+    val dx: Double,
+    val dy: Double,
+    val scale: Double,
+    val rotation: Double,
+    val opacity: Double,
+    val stretchX: Double,
+    val stretchY: Double,
+)
+
 /**
  * The editor as the app holds it: the API's one JSON call, its events, and
  * a preview per open project. Two implementations: [FakeEngineBridge],
@@ -29,6 +39,14 @@ interface EngineBridge {
 
     /** One request, `{"method": ...}`, and its reply: `{"result": ...}` or `{"error": ...}`. */
     fun call(request: String): String
+
+    /** A catalogue package rendered by the native card compositor, row-major RGBA 360 × 360. */
+    fun cataloguePreview(packageId: String): ByteArray =
+        throw UnsupportedOperationException("Native visual previews are unavailable in the fake engine")
+
+    /** A pure pose calculation from concat-core's motion model. */
+    fun motionPose(kind: String, looping: Boolean, phase: Double, amount: Double): MotionPreviewPose =
+        throw UnsupportedOperationException("Native motion previews are unavailable in the fake engine")
 
     /** The picture and sound of an open project. */
     fun preview(projectPath: String): PreviewBridge

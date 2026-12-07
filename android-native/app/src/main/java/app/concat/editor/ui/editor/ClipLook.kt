@@ -4,9 +4,14 @@
 package app.concat.editor.ui.editor
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.annotation.StringRes
 import app.concat.editor.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,19 +23,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.concat.editor.api.Clip
+import app.concat.editor.concat
+import app.concat.editor.engine.MotionPreviewPose
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.PanelLabel
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.components.ValueSlider
 import app.concat.editor.ui.theme.Spacing
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.withFrameNanos
 
 /*
  * The clip's look beyond its placement: crop, mask and animation. Each is a
- * field of `updateClip`'s patch (`crop`, `masks`, `motion`), so every
- * change here is one undo step, sent when a slider is let go or a chip is
- * tapped. JSON `null` takes a crop or the animation off.
+ * field of `updateClip`'s patch (`crop`, `masks`, `motion`). Crop and mask
+ * controls commit as they change; the animation picker keeps its selection
+ * local and commits only when its confirmation check is pressed. JSON `null`
+ * takes a crop or the animation off.
  */
 
 /** A row of chips that scrolls sideways when it is wider than the panel. */
@@ -193,6 +211,7 @@ private fun moveLabel(kind: String?): String = when (kind) {
  */
 @Composable
 fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
     var phase by remember(clip.id) { mutableStateOf(Phase.Enter) }
     // Per phase: the move's name (null for none) and its seconds.
     val motion = clip.motion
@@ -204,6 +223,8 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     }
     var shown by remember(clip.id) { mutableStateOf(kinds[Phase.Enter]) }
     var length by remember(clip.id) { mutableFloatStateOf(seconds.getValue(Phase.Enter)) }
+    var pose by remember(clip.id) { mutableStateOf(MotionPreviewPose(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0)) }
+    var previewError by remember(clip.id) { mutableStateOf<String?>(null) }
     fun send() {
         kinds[phase] = shown
         seconds[phase] = length
@@ -218,7 +239,48 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     }
     // An entrance and an exit share the clip; each may take up to half of it.
     val most = if (phase == Phase.Loop) 4f else (clip.duration / 2).coerceIn(0.1, 3.0).toFloat()
-    ToolPanel(stringResource(R.string.phoneClipLook_animation), onClose = onClose, onConfirm = onClose) {
+    LaunchedEffect(shown, phase, length) {
+        val kind = shown ?: run {
+            pose = MotionPreviewPose(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0)
+            previewError = null
+            return@LaunchedEffect
+        }
+        var firstFrame: Long? = null
+        previewError = null
+        try {
+            while (true) {
+                val now = withFrameNanos { it }
+                val start = firstFrame ?: now.also { firstFrame = it }
+                val elapsed = ((now - start).coerceAtLeast(0L) / 1_000_000_000.0)
+                val duration = length.coerceAtLeast(0.1f).toDouble()
+                val lap = elapsed / duration
+                val fraction = if (phase == Phase.Loop) lap - kotlin.math.floor(lap) else {
+                    val repeat = lap % 2.0
+                    if (repeat <= 1.0) repeat else 2.0 - repeat
+                }
+                val motionPhase = when (phase) {
+                    Phase.Enter -> fraction - 1.0
+                    Phase.Exit -> fraction
+                    Phase.Loop -> fraction
+                }
+                pose = context.applicationContext.concat.api.motionPose(
+                    kind = kind,
+                    looping = phase == Phase.Loop,
+                    phase = motionPhase,
+                    amount = motion?.optJSONObject("loop").number("amount", 1.0),
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            previewError = error.message ?: "Native motion preview unavailable"
+        }
+    }
+    ToolPanel(
+        stringResource(R.string.phoneClipLook_animation),
+        onClose = onClose,
+        onConfirm = { send(); onClose() },
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             for (each in Phase.entries) {
                 ChoiceChip(stringResource(each.title) + if (kinds[each] != null) " •" else "", phase == each, onClick = {
@@ -231,8 +293,26 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
         PanelLabel(stringResource(if (phase == Phase.Loop) R.string.phoneClipLook_allAlong else if (phase == Phase.Enter) R.string.phoneClipLook_comesOn else R.string.phoneClipLook_goesOff))
         Chips(listOf<String?>(null) + if (phase == Phase.Loop) LOOPS else ENTRANCES, shown, { moveLabel(it) }) {
             shown = it
-            send()
         }
+        PanelLabel(stringResource(R.string.common_preview))
+        Box(
+            Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xff20242c)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.graphicsLayer {
+                    translationX = (pose.dx * size.width).toFloat()
+                    translationY = (pose.dy * size.height).toFloat()
+                    scaleX = (pose.scale * pose.stretchX).toFloat()
+                    scaleY = (pose.scale * pose.stretchY).toFloat()
+                    rotationZ = pose.rotation.toFloat()
+                    alpha = pose.opacity.toFloat().coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin.Center
+                }.clip(RoundedCornerShape(10.dp)).background(Color(0xff7656d6)).padding(horizontal = 24.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { androidx.compose.material3.Text("Concat", color = Color.White, fontSize = 20.sp) }
+        }
+        previewError?.let { PanelLabel(stringResource(R.string.phoneCatalogue_previewFailed, it)) }
         if (shown != null) {
             ValueSlider(
                 stringResource(if (phase == Phase.Loop) R.string.phoneClipLook_oneLap else R.string.motion_length),
@@ -240,7 +320,7 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
                 0.1f..most,
                 { "%.1fs".format(it) },
                 onChange = { length = it },
-                onDone = ::send,
+                onDone = {},
             )
         }
     }

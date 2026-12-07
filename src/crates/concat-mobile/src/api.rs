@@ -120,6 +120,41 @@ impl EditorApi {
     pub fn preview(&self, project_path: String) -> Result<Arc<crate::Preview>, crate::MobileError> {
         crate::Preview::open(Arc::clone(&self.api), project_path)
     }
+
+    /// Draws one visual catalogue package over the engine's demonstration
+    /// still. This does not open a project, dispatch an edit, or touch a timeline.
+    /// Returns row-major RGBA bytes at 360 × 360; non-visual packages refuse.
+    pub fn catalogue_preview(&self, package_id: String) -> Result<Vec<u8>, crate::MobileError> {
+        concat_host::cards::render_preview(&package_id)
+            .map(|frame| frame.into_pixels())
+            .map_err(crate::MobileError::from)
+    }
+
+    /// The exact concat-core pose for a motion-picker demonstration; this
+    /// is a pure calculation and does not access the open project.
+    pub fn motion_pose(
+        &self,
+        kind: String,
+        looping: bool,
+        phase: f64,
+        amount: f64,
+    ) -> Result<crate::MotionPose, crate::MobileError> {
+        let pose = if looping {
+            concat_core::motion::Cycle::parse(&kind).map(|motion| motion.pose(phase, amount))
+        } else {
+            concat_core::motion::Move::parse(&kind).map(|motion| motion.pose(phase))
+        }
+        .ok_or_else(|| format!("unknown motion kind {kind:?}"))?;
+        Ok(crate::MotionPose {
+            dx: pose.dx,
+            dy: pose.dy,
+            scale: pose.scale,
+            rotation: pose.rotation,
+            opacity: pose.opacity,
+            stretch_x: pose.stretch_x,
+            stretch_y: pose.stretch_y,
+        })
+    }
 }
 
 /// [`EditorApi::call`] on an API given.
@@ -182,6 +217,31 @@ fn written(response: &Response) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    struct NoopEvents;
+    impl ApiEvents for NoopEvents {
+        fn event(&self, _: String) {}
+    }
+
+    #[test]
+    fn motion_preview_uses_the_core_pose_without_a_project() {
+        let dir = tempfile_dir::Dir::new();
+        let api = EditorApi::new(
+            dir.path().to_string_lossy().into_owned(),
+            dir.path().to_string_lossy().into_owned(),
+            Box::new(NoopEvents),
+        );
+        let pose = api
+            .motion_pose("slide-left".to_owned(), false, -1.0, 1.0)
+            .expect("the core recognizes slide-left");
+        assert_eq!(pose.dx, 1.0);
+        assert_eq!(pose.dy, 0.0);
+        assert_eq!(pose.opacity, 1.0);
+        assert!(
+            api.motion_pose("not-a-motion".to_owned(), false, 0.0, 1.0)
+                .is_err()
+        );
+    }
 
     fn api() -> (Mutex<Api>, tempfile_dir::Dir) {
         api_with(Arc::new(|_| {}))

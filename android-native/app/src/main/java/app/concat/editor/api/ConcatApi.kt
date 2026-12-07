@@ -5,6 +5,7 @@ package app.concat.editor.api
 
 import android.util.Log
 import app.concat.editor.engine.EngineBridge
+import app.concat.editor.engine.MotionPreviewPose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
@@ -182,6 +183,15 @@ class ConcatApi(val engine: EngineBridge) {
         val request = method("catalogue.list").apply { if (kind != null) put("kind", kind) }
         return (request(request) as? JSONArray)?.objects()?.map(PackageInfo::from) ?: emptyList()
     }
+
+    /** The native engine's real visual card for [packageId]; never reads or edits the open project. */
+    suspend fun cataloguePreview(packageId: String): ByteArray = withContext(Dispatchers.IO) {
+        engine.cataloguePreview(packageId)
+    }
+
+    /** One exact pose from concat-core, independent of the current project. */
+    suspend fun motionPose(kind: String, looping: Boolean, phase: Double, amount: Double = 1.0): MotionPreviewPose =
+        withContext(Dispatchers.IO) { engine.motionPose(kind, looping, phase, amount) }
 
     /** `project.cover`: the cover written to [output] as a PNG of [width] × [height]. */
     suspend fun projectCover(path: String, output: String, width: Int, height: Int) = request(

@@ -83,6 +83,25 @@ pub struct VideoInfo {
     pub fps: f64,
 }
 
+/// A pose from concat-core's motion model, exposed to native UI previews.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct MotionPose {
+    /// Horizontal displacement in frame widths.
+    pub dx: f64,
+    /// Vertical displacement in frame heights.
+    pub dy: f64,
+    /// Uniform scale factor.
+    pub scale: f64,
+    /// Clockwise rotation in degrees.
+    pub rotation: f64,
+    /// Opacity multiplier.
+    pub opacity: f64,
+    /// Horizontal stretch factor.
+    pub stretch_x: f64,
+    /// Vertical stretch factor.
+    pub stretch_y: f64,
+}
+
 /// What the render thread measured, for the spike's numbers.
 #[derive(Clone, Debug, Default, uniffi::Record)]
 pub struct Stats {

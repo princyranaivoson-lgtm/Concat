@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import uniffi.concat_mobile.ApiEvents
 import uniffi.concat_mobile.EditorApi
 import uniffi.concat_mobile.KeepAwake
+import uniffi.concat_mobile.MotionPose
 import uniffi.concat_mobile.Preview
 import uniffi.concat_mobile.setKeepAwake
 
@@ -66,6 +67,13 @@ class NativeEngineBridge(context: Context) : EngineBridge {
     }
 
     override fun call(request: String): String = api.call(request)
+
+    override fun cataloguePreview(packageId: String): ByteArray = api.cataloguePreview(packageId)
+
+    override fun motionPose(kind: String, looping: Boolean, phase: Double, amount: Double): MotionPreviewPose {
+        val pose: MotionPose = api.motionPose(kind, looping, phase, amount)
+        return MotionPreviewPose(pose.dx, pose.dy, pose.scale, pose.rotation, pose.opacity, pose.stretchX, pose.stretchY)
+    }
 
     override fun preview(projectPath: String): PreviewBridge = NativePreview(api.preview(projectPath))
 }

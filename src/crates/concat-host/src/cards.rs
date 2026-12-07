@@ -515,6 +515,36 @@ pub fn still_in(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Renders one catalogue package on the catalogue's reference still and
+/// returns its actual RGBA frame. This is deliberately independent of a
+/// Session or a project document: opening a preview cannot edit a timeline.
+/// Sound packages and packages without a visual shader have no image to show.
+pub fn render_preview(package_id: &str) -> Result<Frame, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let catalogue = Catalogue::builtin();
+    let package = catalogue
+        .get(package_id)
+        .ok_or_else(|| format!("package {package_id:?} is not in the built-in catalogue"))?;
+    let card = Card::of(&catalogue, package, Path::new("preview"))
+        .ok_or_else(|| format!("package {package_id:?} has no visual preview"))?;
+    let dir = std::env::temp_dir().join(format!(
+        "concat-card-preview-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let still = still_in(&dir)?;
+        let compositor = WgpuCompositor::new()
+            .ok_or_else(|| "no GPU or software renderer is available".to_owned())?;
+        let mut painter = Painter::new(compositor, &still, WIDTH, HEIGHT)?;
+        painter.frame(&card)
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
