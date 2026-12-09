@@ -186,7 +186,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         when {
             inlineEdit != null -> inlineEdit = null
             fullscreen -> fullscreen = false
-            panel != null -> panel = null
+            panel != null -> {
+                if (panel == Panel.Effects || panel == Panel.Filters) model.cancelVisualEffectPreview()
+                panel = null
+            }
             ui.selected != null -> model.select(null)
             menu != Menu.Root -> menu = Menu.Root
             else -> model.close(onClosed)
@@ -236,6 +239,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
 
     // A clip's panels go when the clip does.
     LaunchedEffect(selected?.id) {
+        model.cancelVisualEffectPreview()
         if (selected == null && panel in CLIP_PANELS) panel = null
         if (selected != null && panel == Panel.TextNew) panel = null
     }

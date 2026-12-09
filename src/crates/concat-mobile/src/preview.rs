@@ -11,12 +11,15 @@
 //! Surface, draws the monitor's texture straight to it, and paces playback
 //! from the audio device's clock.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use concat_api::Api;
+use concat_effects::AppliedFilter;
 use concat_host::playback::Playback;
 
+use crate::render::EffectPreview;
 use crate::{Clock, MobileError, Stats, audio_specs, render};
 
 /// The picture and sound of one open project.
@@ -90,6 +93,42 @@ impl Preview {
         // The frame at the playhead, as the edit now is.
         self.renderer.seek(self.playback.position_now());
         Ok(())
+    }
+
+    /// Shows a visual package on one clip in the monitor only.
+    pub fn preview_effect(
+        &self,
+        track: u32,
+        start: f64,
+        duration: f64,
+        package_id: String,
+        params_json: String,
+        replace_existing: bool,
+    ) -> Result<(), MobileError> {
+        let params =
+            serde_json::from_str::<BTreeMap<String, f64>>(&params_json).map_err(|error| {
+                MobileError::Failed {
+                    reason: format!("invalid effect preview parameters: {error}"),
+                }
+            })?;
+        self.renderer.effect_preview(Some(EffectPreview {
+            track: track as usize,
+            start,
+            duration,
+            effect: AppliedFilter {
+                id: package_id,
+                params,
+                enabled: true,
+                keys: BTreeMap::new(),
+            },
+            replace_existing,
+        }));
+        Ok(())
+    }
+
+    /// Discards an uncommitted visual package preview.
+    pub fn clear_effect_preview(&self) {
+        self.renderer.effect_preview(None);
     }
 
     /// Where the last clip ends, in seconds, as of the last refresh.

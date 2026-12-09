@@ -86,6 +86,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val seeks = Channel<Double>(Channel.CONFLATED)
     @Volatile private var scrubbedAt = 0L
     private var closed = false
+    private val previewEdits = Mutex()
+    private var effectPreviewPosition: Double? = null
 
     init {
         viewModelScope.launch {
@@ -215,6 +217,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             edits.withLock {
                 _ui.update { it.copy(busy = true) }
                 try {
+                    previewEdits.withLock { withContext(Dispatchers.IO) { preview?.clearEffectPreview() } }
+                    effectPreviewPosition = null
                     val view = body()
                     if (view != null) {
                         withContext(Dispatchers.IO) { preview?.refresh() }
@@ -281,6 +285,59 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     // -- effects, filters, transitions --
+
+    /** Shows a visual effect on the selected clip in the monitor only. */
+    fun previewVisualEffect(packageId: String, params: Map<String, Double>, replaceExisting: Boolean) {
+        val view = _ui.value.view ?: return
+        val clip = selectedClip() ?: return
+        if (clip.kind != ClipKind.Video && clip.kind != ClipKind.Image) return
+        val track = view.tracks.indexOfFirst { it.id == clip.trackId }
+        if (track < 0) return
+        if (effectPreviewPosition == null) effectPreviewPosition = _ui.value.position
+        val at = if (_ui.value.position >= clip.start && _ui.value.position < clip.end) _ui.value.position else clip.start
+        viewModelScope.launch(Dispatchers.IO) {
+            previewEdits.withLock {
+                val shown = preview ?: return@withLock
+                shown.pause()
+                shown.seek(at)
+                shown.previewEffect(track, clip.start, clip.duration, packageId, params, replaceExisting)
+            }
+        }
+        _ui.update { it.copy(position = at, playing = false) }
+    }
+
+    /** Drops an uncommitted visual effect and restores the preview's prior playhead. */
+    fun cancelVisualEffectPreview() {
+        val restore = effectPreviewPosition ?: return
+        effectPreviewPosition = null
+        viewModelScope.launch(Dispatchers.IO) {
+            previewEdits.withLock {
+                preview?.let { shown ->
+                    shown.clearEffectPreview()
+                    shown.seek(restore)
+                }
+            }
+        }
+        _ui.update { it.copy(position = restore, playing = false) }
+    }
+
+    /** Commits the preview as one ordinary chain edit, then redraws the committed project. */
+    fun commitVisualEffectPreview(clipId: String, packageId: String, params: Map<String, Double>, name: String) {
+        val clip = _ui.value.view?.clip(clipId) ?: return
+        if (clip.kind != ClipKind.Video && clip.kind != ClipKind.Image) return
+        val chain = clip.videoEffects.map { JSONObject(it.raw.toString()) }.toMutableList()
+        val existing = clip.videoEffects.indexOfLast { it.id == packageId }
+        val paramsJson = JSONObject().apply { params.forEach { (key, value) -> put(key, value) } }
+        if (existing >= 0) {
+            chain[existing] = JSONObject(clip.videoEffects[existing].raw.toString()).put("params", paramsJson)
+        } else {
+            chain += JSONObject().put("id", packageId).put("params", paramsJson).put("enabled", true)
+        }
+        change(name) {
+            val view = apply(Commands.setChain(clip.id, "videoEffects", chain))
+            view
+        }
+    }
 
     /**
      * A package from the catalogue onto the selected clip: an effect or a

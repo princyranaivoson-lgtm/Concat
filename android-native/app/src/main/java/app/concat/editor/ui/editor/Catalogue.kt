@@ -3,12 +3,10 @@
 
 package app.concat.editor.ui.editor
 
-import android.graphics.Bitmap
 import android.app.Application
 import androidx.annotation.StringRes
 import app.concat.editor.R
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -33,9 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import app.concat.editor.ui.icons.ConcatIcons
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -55,8 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +66,6 @@ import app.concat.editor.api.PackageInfo
 import app.concat.editor.api.ParamInfo
 import app.concat.editor.concat
 import app.concat.editor.ui.Palette
-import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,9 +119,9 @@ fun Shelf.kinds(clip: Clip?): List<String> = when (this) {
 
 /**
  * A shelf of the catalogue: Browse, a searchable grid grouped by
- * category, where a tap opens a separate native preview and Apply commits
- * the package; and Adjust, the selected clip's chain links of this shelf's
- * kinds, each with sliders from its parameters that change the picture as they move.
+ * category, where a tap shows a package on the selected clip, a second tap
+ * opens its controls, and Apply commits it; and Adjust, the selected clip's
+ * existing links of this shelf's kinds.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -143,6 +134,9 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
     var previewPackage by remember { mutableStateOf<PackageInfo?>(null) }
+    var adjustPreview by remember { mutableStateOf(false) }
+    var previewValues by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    var replacePreviewLink by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { catalogue.load() }
 
     val offered = state.packages.filter { it.kind in kinds }
@@ -152,12 +146,23 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
     }
     val categories = offered.map { it.category }.distinct().sorted()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (previewPackage != null) editor.cancelVisualEffectPreview()
+            previewPackage = null
+            onDismiss()
+        },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SheetTitle(stringResource(shelf.title))
             TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text(stringResource(R.string.export_browse)) })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text(stringResource(R.string.common_adjust)) }, enabled = clip != null)
+                Tab(selected = tab == 1, onClick = {
+                    if (previewPackage != null) editor.cancelVisualEffectPreview()
+                    previewPackage = null
+                    tab = 1
+                }, text = { Text(stringResource(R.string.common_adjust)) }, enabled = clip != null)
             }
             if (tab == 0) {
                 OutlinedTextField(
@@ -186,10 +191,51 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                             Text(group, color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
                         }
                         items(packages, key = { it.id }) { pkg ->
-                            PackageTile(pkg, enabled = true) {
-                                previewPackage = pkg
+                            PackageTile(pkg, enabled = clip != null || shelf == Shelf.Transitions, selected = previewPackage?.id == pkg.id) {
+                                if (pkg.kind != "effect" && pkg.kind != "filter") {
+                                    if (previewPackage != null) editor.cancelVisualEffectPreview()
+                                    previewPackage = null
+                                    editor.applyPackage(pkg.kind, pkg.id, pkg.name)
+                                } else if (previewPackage?.id == pkg.id) {
+                                    adjustPreview = true
+                                } else {
+                                    val current = clip?.videoEffects?.lastOrNull { it.id == pkg.id }
+                                    val replace = current != null
+                                    val values = pkg.params.associate { it.key to it.default } + current?.params.orEmpty()
+                                    replacePreviewLink = replace
+                                    previewValues = values
+                                    previewPackage = pkg
+                                    adjustPreview = false
+                                    editor.previewVisualEffect(pkg.id, values, replace)
+                                }
                             }
                         }
+                    }
+                }
+                previewPackage?.let { candidate ->
+                    val knob = candidate.params.firstOrNull { it.key == candidate.intensity }
+                    if (adjustPreview) {
+                        candidate.params.filter { it.sliderable }.forEach { param ->
+                            ParamControl(param, previewValues[param.key] ?: param.default) { next ->
+                                val updated = previewValues + (param.key to next)
+                                previewValues = updated
+                                editor.previewVisualEffect(candidate.id, updated, replacePreviewLink)
+                            }
+                        }
+                    } else {
+                        SectionLabel(candidate.description.ifBlank { candidate.name })
+                        if (knob != null) SectionLabel(stringResource(R.string.common_preview))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            editor.cancelVisualEffectPreview()
+                            previewPackage = null
+                        }) { Text(stringResource(R.string.common_cancel)) }
+                        TextButton(onClick = {
+                            if (clip != null) editor.commitVisualEffectPreview(clip.id, candidate.id, previewValues, candidate.name)
+                            previewPackage = null
+                            tab = 1
+                        }, enabled = clip != null) { Text(stringResource(R.string.common_apply)) }
                     }
                 }
             } else {
@@ -197,102 +243,26 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
             }
             Spacer(Modifier.navigationBarsPadding().padding(bottom = 8.dp))
         }
-        previewPackage?.let { pkg ->
-            PackagePreviewDialog(
-                pkg = pkg,
-                canApply = clip != null || shelf == Shelf.Transitions,
-                onDismiss = { previewPackage = null },
-                onApply = {
-                    editor.applyPackage(pkg.kind, pkg.id, pkg.name)
-                    if (pkg.params.any { it.sliderable }) tab = 1
-                    previewPackage = null
-                },
-            )
-        }
     }
 }
 
 @Composable
-private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit) {
-    val hue = (pkg.id.hashCode() and 0xff) * 360f / 256f
+private fun PackageTile(pkg: PackageInfo, enabled: Boolean, selected: Boolean, onClick: () -> Unit) {
     Column(
         Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick).padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                .background(Color.hsv(hue, 0.45f, if (enabled) 0.55f else 0.3f)),
+                .background(if (selected) Palette.accent.copy(alpha = 0.2f) else Palette.raised),
             contentAlignment = Alignment.Center,
         ) {
-            Text(pkg.name.take(2), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Icon(if (pkg.kind == "filter") ConcatIcons.Filter else ConcatIcons.Sparkle, contentDescription = null, tint = if (selected) Palette.accent else Palette.muted, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.height(4.dp))
         Text(pkg.name, color = Palette.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        Text(stringResource(R.string.common_preview), color = Palette.accent, fontSize = 10.sp)
+        Text(stringResource(R.string.common_preview), color = if (enabled) Palette.accent else Palette.muted, fontSize = 10.sp)
     }
-}
-
-/** A real engine-rendered card; applying remains a separate, explicit action. */
-@Composable
-private fun PackagePreviewDialog(pkg: PackageInfo, canApply: Boolean, onDismiss: () -> Unit, onApply: () -> Unit) {
-    val context = LocalContext.current
-    var bitmap by remember(pkg.id) { mutableStateOf<Bitmap?>(null) }
-    var failure by remember(pkg.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(pkg.id) {
-        try {
-            val rgba = context.applicationContext.concat.api.cataloguePreview(pkg.id)
-            val width = 360
-            val height = 360
-            require(rgba.size == width * height * 4) { "Unexpected preview dimensions" }
-            val colors = IntArray(width * height) { pixel ->
-                val offset = pixel * 4
-                val red = rgba[offset].toInt() and 0xff
-                val green = rgba[offset + 1].toInt() and 0xff
-                val blue = rgba[offset + 2].toInt() and 0xff
-                val alpha = rgba[offset + 3].toInt() and 0xff
-                android.graphics.Color.argb(alpha, red, green, blue)
-            }
-            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-                setPixels(colors, 0, width, 0, 0, width, height)
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            failure = error.message ?: context.getString(R.string.phoneCatalogue_didNotLoad)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(pkg.name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                bitmap?.let { image ->
-                    Image(
-                        bitmap = image.asImageBitmap(),
-                        contentDescription = pkg.name,
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).aspectRatio(1f),
-                        contentScale = ContentScale.Fit,
-                    )
-                } ?: if (failure == null) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Text(stringResource(R.string.phoneCatalogue_previewLoading), color = Palette.muted)
-                    }
-                } else {
-                    Text(stringResource(R.string.phoneCatalogue_previewFailed, failure.orEmpty()), color = Palette.muted)
-                }
-                Text(stringResource(R.string.phoneCatalogue_previewStillNotice), color = Palette.muted, fontSize = 12.sp)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onApply, enabled = canApply && bitmap != null) {
-                Text(stringResource(R.string.common_apply))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-        },
-    )
 }
 
 /** The selected clip's links of [kinds], newest first, each with its knobs. */

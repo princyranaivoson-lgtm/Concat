@@ -62,6 +62,18 @@ interface PreviewBridge {
 
     /** Reads the edit again: after every change sent through the API. */
     fun refresh()
+    /** Shows an uncommitted visual package over one selected clip. */
+    fun previewEffect(
+        track: Int,
+        start: Double,
+        duration: Double,
+        packageId: String,
+        params: Map<String, Double>,
+        replaceExisting: Boolean,
+    ) = Unit
+
+    /** Clears an uncommitted visual package preview. */
+    fun clearEffectPreview() = Unit
     fun play()
     fun pause()
     fun seek(seconds: Double)

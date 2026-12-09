@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use concat_doc::model::Frame;
+use concat_effects::AppliedFilter;
 use concat_export::ExportClip;
 use concat_host::playback::Playback;
 
@@ -47,6 +48,7 @@ enum Msg {
         clips: Arc<Vec<ExportClip>>,
         frame: Frame,
     },
+    PreviewEffect(Option<EffectPreview>),
     Playing {
         on: bool,
         duration: f64,
@@ -56,15 +58,59 @@ enum Msg {
 
 /// The edit as the monitor draws it.
 struct Doc {
+    source_clips: Arc<Vec<ExportClip>>,
     clips: Arc<Vec<ExportClip>>,
     /// The frame of the sequence showing.
     frame: Frame,
+}
+
+/// A package shown in the monitor before it is committed to the project.
+#[derive(Clone)]
+pub(crate) struct EffectPreview {
+    pub(crate) track: usize,
+    pub(crate) start: f64,
+    pub(crate) duration: f64,
+    pub(crate) effect: AppliedFilter,
+    pub(crate) replace_existing: bool,
 }
 
 impl Doc {
     /// The frame's size in pixels.
     fn size(&self) -> (u32, u32) {
         (self.frame.width.get(), self.frame.height.get())
+    }
+
+    fn effect_preview(&mut self, preview: Option<&EffectPreview>) {
+        let Some(preview) = preview else {
+            self.clips = Arc::clone(&self.source_clips);
+            return;
+        };
+        let mut clips = self.source_clips.as_ref().clone();
+        let clip = clips.iter_mut().find(|clip| {
+            clip.track == preview.track
+                && (clip.start - preview.start).abs() < 1e-6
+                && (clip.duration - preview.duration).abs() < 1e-6
+                && matches!(
+                    clip.kind,
+                    concat_export::ClipKind::Video | concat_export::ClipKind::Image
+                )
+        });
+        if let Some(clip) = clip {
+            let existing = preview
+                .replace_existing
+                .then(|| {
+                    clip.effects
+                        .iter()
+                        .rposition(|effect| effect.id == preview.effect.id)
+                })
+                .flatten();
+            if let Some(index) = existing {
+                clip.effects[index] = preview.effect.clone();
+            } else {
+                clip.effects.push(preview.effect.clone());
+            }
+        }
+        self.clips = Arc::new(clips);
     }
 }
 
@@ -139,6 +185,11 @@ impl Handle {
         self.send(Msg::Edit { clips, frame });
     }
 
+    /// Applies or clears a monitor-only effect preview.
+    pub fn effect_preview(&self, preview: Option<EffectPreview>) {
+        self.send(Msg::PreviewEffect(preview));
+    }
+
     /// Playback started or stopped.
     pub fn playing(&self, on: bool, duration: f64) {
         self.send(Msg::Playing { on, duration });
@@ -175,6 +226,7 @@ pub(crate) fn fit(video: (u32, u32), surface: (u32, u32)) -> (u32, u32) {
 fn run(rx: mpsc::Receiver<Msg>, playback: Arc<Playback>, stats: Arc<Mutex<Stats>>) {
     let mut target: Option<target::Target> = None;
     let mut doc: Option<Doc> = None;
+    let mut effect_preview: Option<EffectPreview> = None;
     let mut playing = false;
     let mut duration = 0.0f64;
     let mut pending: Option<(f64, Instant)> = None;
@@ -257,9 +309,24 @@ fn run(rx: mpsc::Receiver<Msg>, playback: Arc<Playback>, stats: Arc<Mutex<Stats>
                         .iter()
                         .map(|clip| clip.start + clip.duration)
                         .fold(0.0, f64::max);
-                    doc = Some(Doc { clips, frame });
+                    let mut updated = Doc {
+                        source_clips: Arc::clone(&clips),
+                        clips,
+                        frame,
+                    };
+                    updated.effect_preview(effect_preview.as_ref());
+                    doc = Some(updated);
                     if pending.is_none() {
                         pending = Some((playback.position_now(), Instant::now()));
+                    }
+                }
+                Msg::PreviewEffect(preview) => {
+                    effect_preview = preview;
+                    if let Some(doc) = doc.as_mut() {
+                        doc.effect_preview(effect_preview.as_ref());
+                        if !playing {
+                            pending = Some((playback.position_now(), Instant::now()));
+                        }
                     }
                 }
                 Msg::Playing {

@@ -100,6 +100,20 @@ private class NativePreview(private val preview: Preview) : PreviewBridge {
         }
     }
 
+    override fun previewEffect(
+        track: Int,
+        start: Double,
+        duration: Double,
+        packageId: String,
+        params: Map<String, Double>,
+        replaceExisting: Boolean,
+    ) {
+        val json = org.json.JSONObject().apply { params.forEach { (key, value) -> put(key, value) } }.toString()
+        preview.previewEffect(track.toUInt(), start, duration, packageId, json, replaceExisting)
+    }
+
+    override fun clearEffectPreview() = preview.clearEffectPreview()
+
     override fun play() = preview.play()
     override fun pause() = preview.pause()
     override fun seek(seconds: Double) = preview.seek(seconds)

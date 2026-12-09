@@ -226,9 +226,9 @@ fun TextPanel(
 
 /**
  * Effects, filters or transitions as a row of tiles over the clip:
- * "None" first, a tap applies, and the newest of this shelf's links
- * gets its strength slider beneath. "All" opens the full catalogue sheet
- * with search, categories and every knob.
+ * "None" first; a visual package previews on the real clip, a second tap
+ * opens its strength slider, and the check commits it. "All" opens the
+ * searchable catalogue. Audio packages remain separate edits.
  */
 @Composable
 fun PackagePanel(
@@ -256,11 +256,62 @@ fun PackagePanel(
     }.orEmpty()
     val applied = links.map { it.third.id }.toSet()
 
+    var previewPackage by remember(clip?.id, shelf) { mutableStateOf<PackageInfo?>(null) }
+    var adjustPreview by remember(clip?.id, shelf) { mutableStateOf(false) }
+    var previewValues by remember(clip?.id, shelf) { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    var replacePreviewLink by remember(clip?.id, shelf) { mutableStateOf(false) }
+    fun cancelAndClose() {
+        if (previewPackage != null) editor.cancelVisualEffectPreview()
+        previewPackage = null
+        onClose()
+    }
+    fun confirmPreview() {
+        val candidate = previewPackage
+        val target = clip
+        if (candidate == null || target == null) return cancelAndClose()
+        editor.commitVisualEffectPreview(target.id, candidate.id, previewValues, candidate.name)
+        previewPackage = null
+        onClose()
+    }
+    fun selectPackage(pkg: PackageInfo) {
+        if (pkg.kind != "effect" && pkg.kind != "filter") {
+            if (previewPackage != null) editor.cancelVisualEffectPreview()
+            previewPackage = null
+            editor.applyPackage(pkg.kind, pkg.id, pkg.name)
+            return
+        }
+        val target = clip ?: return
+        if (previewPackage?.id == pkg.id) {
+            adjustPreview = true
+            return
+        }
+        val current = target.videoEffects.lastOrNull { it.id == pkg.id }
+        val replace = current != null
+        val values = pkg.params.associate { it.key to it.default } + current?.params.orEmpty()
+        replacePreviewLink = replace
+        previewValues = values
+        previewPackage = pkg
+        adjustPreview = false
+        editor.previewVisualEffect(pkg.id, values, replace)
+    }
+
     ToolPanel(
         stringResource(shelf.title),
-        onClose = onClose,
-        onConfirm = onClose,
-        actions = { GhostButton(stringResource(R.string.common_all), onMore, icon = ConcatIcons.Search, height = 32.dp, modifier = Modifier.padding(end = Spacing.sm)) },
+        onClose = ::cancelAndClose,
+        onConfirm = if (previewPackage == null) onClose else ::confirmPreview,
+        actions = {
+            GhostButton(
+                stringResource(R.string.common_all),
+                onClick = {
+                    if (previewPackage != null) editor.cancelVisualEffectPreview()
+                    previewPackage = null
+                    onMore()
+                },
+                icon = ConcatIcons.Search,
+                height = 32.dp,
+                modifier = Modifier.padding(end = Spacing.sm),
+            )
+        },
         padding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs),
     ) {
         when {
@@ -280,6 +331,8 @@ fun PackagePanel(
                         selected = links.isEmpty(),
                         enabled = clip != null && links.isNotEmpty(),
                     ) {
+                        if (previewPackage != null) editor.cancelVisualEffectPreview()
+                        previewPackage = null
                         clip?.let { c -> editor.removeLinks(c.id, links.map { it.first to it.second }) }
                     }
                 }
@@ -288,9 +341,31 @@ fun PackagePanel(
                 PackageTileSmall(
                     name = pkg.name,
                     tint = tileColour(pkg),
-                    selected = pkg.id in applied,
+                    selected = pkg.id in applied || pkg.id == previewPackage?.id,
                     enabled = clip != null || shelf == Shelf.Transitions,
-                ) { editor.applyPackage(pkg.kind, pkg.id, pkg.name) }
+                ) { selectPackage(pkg) }
+            }
+        }
+        previewPackage?.let { candidate ->
+            val knob = candidate.params.firstOrNull { it.key == candidate.intensity }
+                ?: candidate.params.firstOrNull { it.type == "float" || it.type == "int" }
+            if (adjustPreview && knob != null) {
+                val low = knob.min.toFloat()
+                val high = knob.max.toFloat().coerceAtLeast(low + 1e-3f)
+                ValueSlider(
+                    candidate.name,
+                    (previewValues[knob.key] ?: knob.default).toFloat(),
+                    low..high,
+                    { if (knob.type == "int" || knob.step >= 1) "%.0f%s".format(it, knob.unit) else "%.2f%s".format(it, knob.unit) },
+                    onChange = { raw ->
+                        val value = if (knob.step > 0) knob.min + kotlin.math.round((raw - knob.min).toDouble() / knob.step) * knob.step else raw.toDouble()
+                        val updated = previewValues + (knob.key to value.coerceIn(knob.min, knob.max))
+                        previewValues = updated
+                        editor.previewVisualEffect(candidate.id, updated, replacePreviewLink)
+                    },
+                )
+            } else {
+                PanelLabel(candidate.description.ifBlank { candidate.name }, Modifier.padding(horizontal = Spacing.lg))
             }
         }
         // The newest link's strength, live as the finger moves.
@@ -298,7 +373,7 @@ fun PackagePanel(
         val pkg = newest?.let { catalogue.find(it.third.id) }
         val knob = pkg?.params?.firstOrNull { it.key == pkg.intensity } ?: pkg?.params?.firstOrNull { it.type == "float" || it.type == "int" }
         // A transition's knobs are the clip itself, changed by picking another.
-        if (clip != null && clip.kind != ClipKind.Transition && newest != null && pkg != null && knob != null) {
+        if (previewPackage == null && clip != null && clip.kind != ClipKind.Transition && newest != null && pkg != null && knob != null) {
             LinkStrength(clip, newest.first, newest.second, newest.third, pkg, knob, editor)
         }
     }
